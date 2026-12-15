@@ -11,6 +11,7 @@ class Education(models.Model):
     )
     institution = models.CharField(max_length=255)
     degree = models.CharField(max_length=255, blank=True)
+    qualification = models.CharField(max_length=255, blank=True)
     field_of_study = models.CharField(max_length=255, blank=True)
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)

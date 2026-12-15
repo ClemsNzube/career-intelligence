@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (
+    Achievement,
     CareerPreferences,
     CareerProfile,
     Certification,
@@ -50,3 +51,10 @@ class ProjectAdmin(admin.ModelAdmin):
     list_display = ("career_profile", "name", "role", "start_date", "end_date")
     search_fields = ("name", "role", "description", "career_profile__user__username")
     list_filter = ("start_date", "end_date")
+
+
+@admin.register(Achievement)
+class AchievementAdmin(admin.ModelAdmin):
+    list_display = ("career_profile", "title", "metric", "achieved_on")
+    search_fields = ("title", "description", "outcome", "career_profile__user__username")
+    list_filter = ("achieved_on",)

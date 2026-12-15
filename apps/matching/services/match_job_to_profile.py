@@ -72,10 +72,24 @@ class JobProfileMatcher:
     def _job_skills(self, job: Any) -> list[str]:
         skills = self._get_value(job, "skills", default=[])
         if hasattr(skills, "all"):
-            return [str(skill.name if hasattr(skill, "name") else skill) for skill in skills.all()]
-        if isinstance(skills, (list, tuple, set)):
-            return [str(skill.name if hasattr(skill, "name") else skill) for skill in skills]
-        return [str(skills)] if skills else []
+            skill_names = [
+                str(skill.name if hasattr(skill, "name") else skill)
+                for skill in skills.all()
+            ]
+        elif isinstance(skills, (list, tuple, set)):
+            skill_names = [
+                str(skill.name if hasattr(skill, "name") else skill)
+                for skill in skills
+            ]
+        else:
+            skill_names = [str(skills)] if skills else []
+        required_skills = self._get_value(job, "required_skills", default=[])
+        if isinstance(required_skills, (list, tuple, set)):
+            skill_names.extend(str(skill) for skill in required_skills)
+        unique_by_name = {}
+        for skill in skill_names:
+            unique_by_name.setdefault(skill.casefold(), skill)
+        return list(unique_by_name.values())
 
     def _coerce_float(self, value: Any, default: float = 0.0) -> float:
         try:
@@ -111,7 +125,19 @@ class JobProfileMatcher:
         profile_work_type = profile_preferences["preferred_work_types"]
         job_work_type = self._get_value(job, "work_type", default="")
 
-        profile_years = self._get_value(profile, "years_of_experience", "year_of_experience", "experience_years", default=0)
+        profile_years = self._get_value(
+            profile,
+            "years_of_experience",
+            "year_of_experience",
+            "experience_years",
+            default=0,
+        )
+        if not profile_years and hasattr(profile, "work_experiences"):
+            from apps.intelligence.candidates.services import (
+                get_candidate_experience_years,
+            )
+
+            profile_years = get_candidate_experience_years(profile)
         job_required_years = self._get_value(job, "min_years_experience", "minimum_years_experience", default=0)
 
         candidate_skills = get_profile_skills(profile)

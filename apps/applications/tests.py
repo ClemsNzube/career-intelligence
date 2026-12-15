@@ -11,6 +11,19 @@ from rest_framework.test import APIClient
 
 from apps.applications.models import JobApplication
 from apps.jobs.models import Job
+from apps.applications.models import (
+    ApplicationAssessment,
+    ApplicationDocument,
+    ApplicationSubmission,
+)
+from apps.intelligence.ai.providers.structured import StructuredIntelligenceProvider
+from apps.intelligence.ai.providers.base import (
+    AIProviderError,
+    AIProviderUnavailableError,
+)
+from apps.users.models import CareerProfile, CVDocument
+from django.core.files.base import ContentFile
+from unittest.mock import patch
 
 
 class JobApplicationModelTests(TestCase):
@@ -438,3 +451,371 @@ class JobApplicationAPITests(TestCase):
         response = self.client.get(reverse("application-follow-ups"))
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ApplicationIntelligenceAPITests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="intelligent-applicant",
+            email="intelligent@example.com",
+            password="test-password",
+        )
+        self.profile = CareerProfile.objects.create(
+            user=self.user,
+            related_name="Backend Engineer",
+            bio="Built Python services.",
+            year_of_experience=5,
+        )
+        cv = CVDocument.objects.create(
+            user=self.user,
+            original_filename="resume.pdf",
+            status=CVDocument.Status.APPROVED,
+            extracted_text="Built Python services at Example Corp.",
+            extracted_data={"skills": ["Python"]},
+        )
+        cv.file.save("resume.pdf", ContentFile(b"pdf"), save=True)
+        self.job = Job.objects.create(
+            title="Senior Python Engineer",
+            company_name="Example Corp",
+            description="Requires Python and 3 years of experience.",
+            location="Remote",
+            work_type="remote",
+            employment_type="full_time",
+            application_url="https://example.com/jobs/python",
+            min_years_experience=3,
+            required_skills=["Python"],
+        )
+        self.application = JobApplication.objects.create(
+            user=self.user,
+            job=self.job,
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def assessment_response(self):
+        return {
+            "overall_suitability_score": 82,
+            "essential_requirement_coverage": [
+                {
+                    "requirement": "Python",
+                    "status": "met",
+                    "evidence": "Built Python services.",
+                }
+            ],
+            "relevant_experience": [
+                {
+                    "claim": "5 years of experience",
+                    "evidence": "Built Python services at Example Corp.",
+                }
+            ],
+            "missing_qualifications": [],
+            "unavailable_information": [
+                {
+                    "requirement": "Current work authorization",
+                    "reason": "Not present in approved candidate information.",
+                }
+            ],
+            "potential_disqualifying_conditions": [],
+            "evidence": [
+                {
+                    "candidate_quote": "Built Python services.",
+                    "job_quote": "Requires Python",
+                }
+            ],
+            "recommendation": "apply_with_caution",
+            "explanation": "Python experience is confirmed.",
+        }
+
+    @patch("apps.applications.api.views.get_intelligence_provider")
+    def test_assessment_is_owner_scoped_and_persisted(self, provider_getter):
+        provider = StructuredApplicationTestProvider(self.assessment_response())
+        provider_getter.return_value = provider
+
+        response = self.client.post(
+            reverse("application-assessment", args=[self.application.pk]),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["overall_suitability_score"], 82)
+        assessment = ApplicationAssessment.objects.get(
+            application=self.application
+        )
+        self.assertEqual(assessment.recommendation, "apply_with_caution")
+        self.application.refresh_from_db()
+        self.assertEqual(
+            self.application.preparation_status,
+            JobApplication.PreparationStatus.PREPARED,
+        )
+
+        other = get_user_model().objects.create_user(
+            username="isolated",
+            password="secret",
+        )
+        self.client.force_authenticate(user=other)
+        inaccessible = self.client.get(
+            reverse("application-assessment", args=[self.application.pk])
+        )
+        self.assertEqual(inaccessible.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_assessment_rejects_unsupported_candidate_evidence(self):
+        provider = StructuredApplicationTestProvider(
+            {
+                **self.assessment_response(),
+                "evidence": [
+                    {
+                        "candidate_quote": "Invented Kubernetes experience.",
+                        "job_quote": "Requires Python",
+                    }
+                ],
+            }
+        )
+
+        with self.assertRaises(AIProviderError):
+            provider.assess_application(
+                candidate_text="Built Python services.",
+                candidate_data={"skills": ["Python"]},
+                job=self.job,
+            )
+
+    def test_assessment_rejects_malformed_suitability_score(self):
+        provider = StructuredApplicationTestProvider(
+            {
+                **self.assessment_response(),
+                "overall_suitability_score": 150,
+            }
+        )
+
+        with self.assertRaises(AIProviderError):
+            provider.assess_application(
+                candidate_text="Built Python services.",
+                candidate_data={"skills": ["Python"]},
+                job=self.job,
+            )
+
+    @patch("apps.applications.api.views.get_intelligence_provider")
+    def test_assessment_provider_failure_is_reported_without_fabrication(
+        self,
+        provider_getter,
+    ):
+        provider = StructuredApplicationTestProvider(
+            self.assessment_response()
+        )
+        provider._complete_json = lambda *args, **kwargs: (_ for _ in ()).throw(
+            AIProviderUnavailableError("provider unavailable")
+        )
+        provider_getter.return_value = provider
+
+        response = self.client.post(
+            reverse("application-assessment", args=[self.application.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("provider unavailable", response.data["detail"])
+        self.assertFalse(
+            ApplicationAssessment.objects.filter(
+                application=self.application
+            ).exists()
+        )
+
+    @patch("apps.applications.api.views.get_intelligence_provider")
+    def test_document_generation_edit_version_and_approval(self, provider_getter):
+        provider = StructuredApplicationTestProvider(
+            {
+                "content": "Dear Example Corp, I built Python services.",
+                "claims": [
+                    {
+                        "text": "Built Python services",
+                        "evidence": "Built Python services at Example Corp.",
+                    }
+                ],
+                "employer_answers": {},
+            }
+        )
+        provider_getter.return_value = provider
+
+        generated = self.client.post(
+            reverse("application-documents", args=[self.application.pk]),
+            {
+                "document_type": ApplicationDocument.Type.COVER_LETTER,
+            },
+            format="json",
+        )
+        self.assertEqual(
+            generated.status_code,
+            status.HTTP_201_CREATED,
+            generated.data,
+        )
+        document = ApplicationDocument.objects.get(
+            application=self.application
+        )
+        self.assertEqual(document.version, 1)
+        self.assertEqual(document.status, ApplicationDocument.Status.DRAFT)
+
+        edited = self.client.patch(
+            reverse("application-document-detail", args=[document.pk]),
+            {
+                "content": "Dear Example Corp, I have hands-on Python experience.",
+                "edit_note": "Shortened the introduction.",
+            },
+            format="json",
+        )
+        self.assertEqual(edited.status_code, status.HTTP_200_OK)
+        versions = ApplicationDocument.objects.filter(
+            application=self.application,
+            document_type=ApplicationDocument.Type.COVER_LETTER,
+        ).order_by("version")
+        self.assertEqual(versions.count(), 2)
+        self.assertEqual(versions[0].version, 1)
+        self.assertEqual(versions[1].version, 2)
+        latest = versions[1]
+
+        approved = self.client.post(
+            reverse(
+                "application-document-action",
+                args=[latest.pk, "approve"],
+            )
+        )
+        self.assertEqual(approved.status_code, status.HTTP_200_OK)
+        latest.refresh_from_db()
+        self.assertEqual(latest.status, ApplicationDocument.Status.APPROVED)
+        self.application.refresh_from_db()
+        self.assertEqual(
+            self.application.preparation_status,
+            JobApplication.PreparationStatus.APPROVED,
+        )
+
+    def test_document_generation_rejects_unsupported_claim(self):
+        provider = StructuredApplicationTestProvider(
+            {
+                "content": "I led a Kubernetes team.",
+                "claims": [
+                    {
+                        "text": "I led a Kubernetes team.",
+                        "evidence": "No Kubernetes experience is recorded.",
+                    }
+                ],
+                "employer_answers": {},
+            }
+        )
+
+        with self.assertRaises(AIProviderError):
+            provider.generate_application_document(
+                document_type=ApplicationDocument.Type.COVER_LETTER,
+                candidate_text="Built Python services.",
+                candidate_data={"skills": ["Python"]},
+                job=self.job,
+            )
+
+    @patch("apps.applications.services.EmailMessage.send")
+    def test_manual_submission_requires_explicit_confirmation(self, _send):
+        no_confirmation = self.client.post(
+            reverse("application-submit-manual", args=[self.application.pk]),
+            {"confirmed": False},
+            format="json",
+        )
+        self.assertEqual(no_confirmation.status_code, status.HTTP_400_BAD_REQUEST)
+
+        confirmed = self.client.post(
+            reverse("application-submit-manual", args=[self.application.pk]),
+            {
+                "confirmed": True,
+                "confirmation_reference": "portal-123",
+            },
+            format="json",
+        )
+        self.assertEqual(confirmed.status_code, status.HTTP_201_CREATED)
+        submission = ApplicationSubmission.objects.get(
+            application=self.application
+        )
+        self.assertEqual(submission.method, ApplicationSubmission.Method.MANUAL)
+        self.application.refresh_from_db()
+        self.assertEqual(
+            self.application.submission_status,
+            JobApplication.SubmissionStatus.SUBMITTED,
+        )
+
+    @patch("apps.applications.services.EmailMessage.send", return_value=1)
+    def test_email_submission_requires_approved_document_and_confirmation(
+        self,
+        _send,
+    ):
+        draft = ApplicationDocument.objects.create(
+            application=self.application,
+            document_type=ApplicationDocument.Type.APPLICATION_EMAIL,
+            content="Hello",
+            status=ApplicationDocument.Status.DRAFT,
+            version=1,
+        )
+        unapproved = self.client.post(
+            reverse("application-submit-email", args=[self.application.pk]),
+            {
+                "confirmed": True,
+                "document_id": draft.pk,
+                "recipient": "jobs@example.com",
+                "subject": "Application",
+            },
+            format="json",
+        )
+        self.assertEqual(unapproved.status_code, status.HTTP_400_BAD_REQUEST)
+
+        draft.status = ApplicationDocument.Status.APPROVED
+        draft.approved_at = timezone.now()
+        draft.save(update_fields=["status", "approved_at"])
+        approved = self.client.post(
+            reverse("application-submit-email", args=[self.application.pk]),
+            {
+                "confirmed": True,
+                "document_id": draft.pk,
+                "recipient": "jobs@example.com",
+                "subject": "Python Engineer application",
+            },
+            format="json",
+        )
+        self.assertEqual(approved.status_code, status.HTTP_200_OK)
+        submission = ApplicationSubmission.objects.get(
+            application=self.application
+        )
+        self.assertEqual(submission.status, ApplicationSubmission.Status.SUBMITTED)
+        self.assertEqual(submission.recipient, "jobs@example.com")
+
+    @patch(
+        "apps.applications.services.EmailMessage.send",
+        side_effect=RuntimeError("email backend unavailable"),
+    )
+    def test_email_submission_failure_is_tracked_and_not_silent(self, _send):
+        document = ApplicationDocument.objects.create(
+            application=self.application,
+            document_type=ApplicationDocument.Type.APPLICATION_EMAIL,
+            content="Hello",
+            status=ApplicationDocument.Status.APPROVED,
+            approved_at=timezone.now(),
+            version=1,
+        )
+
+        response = self.client.post(
+            reverse("application-submit-email", args=[self.application.pk]),
+            {
+                "confirmed": True,
+                "document_id": document.pk,
+                "recipient": "jobs@example.com",
+                "subject": "Application",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        submission = ApplicationSubmission.objects.get(
+            application=self.application
+        )
+        self.assertEqual(submission.status, ApplicationSubmission.Status.FAILED)
+        self.assertIn("email backend unavailable", submission.error_message)
+
+
+class StructuredApplicationTestProvider(StructuredIntelligenceProvider):
+    provider_name = "test"
+
+    def __init__(self, response):
+        self.response = response
+
+    def _complete_json(self, system_prompt, payload):
+        return self.response

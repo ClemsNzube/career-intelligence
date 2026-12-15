@@ -35,9 +35,16 @@ def _clean_values(value: Any) -> list[str]:
 
 def get_profile_skills(profile: Any) -> list[str]:
     skills = _as_items(_get_value(profile, "skills", "skill_names", "preferred_skills"))
+    skills.extend(_as_items(_get_value(profile, "additional_skills")))
+    skills.extend(_as_items(_get_value(profile, "transferable_skills")))
     experiences = _as_items(_get_value(profile, "work_experiences", "experiences"))
     for experience in experiences:
         skills.extend(_as_items(_get_value(experience, "skills_used")))
+        skills.extend(_as_items(_get_value(experience, "technologies")))
+    projects = _as_items(_get_value(profile, "projects"))
+    for project in projects:
+        skills.extend(_as_items(_get_value(project, "skills_used")))
+        skills.extend(_as_items(_get_value(project, "technologies")))
 
     unique_skills = []
     seen = set()
@@ -71,6 +78,18 @@ def get_profile_matching_preferences(profile: Any) -> dict[str, list[str]]:
             "target_title",
             "related_name",
         )
+    if not target_job_titles:
+        target_job_titles = [
+            title
+            for experience in _as_items(
+                _get_value(profile, "work_experiences", "experiences")
+            )
+            if (
+                title := str(
+                    _get_value(experience, "job_title", "title") or ""
+                ).strip()
+            )
+        ]
 
     preferred_locations = _clean_values(_get_value(preferences, "preferred_locations"))
     if not preferred_locations:

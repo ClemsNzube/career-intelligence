@@ -39,6 +39,153 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
 
     @staticmethod
     def _response_format(payload: dict[str, Any]) -> str | dict[str, Any]:
+        if "application_assessment" in payload:
+            evidence_schema = {
+                "type": "object",
+                "properties": {
+                    "candidate_quote": {"type": "string", "maxLength": 300},
+                    "job_quote": {"type": "string", "maxLength": 300},
+                },
+                "required": ["candidate_quote", "job_quote"],
+                "additionalProperties": False,
+            }
+            coverage_schema = {
+                "type": "object",
+                "properties": {
+                    "requirement": {"type": "string", "maxLength": 200},
+                    "status": {
+                        "type": "string",
+                        "enum": ["confirmed", "met", "missing", "unavailable"],
+                    },
+                    "evidence": {"type": "string", "maxLength": 300},
+                },
+                "required": ["requirement", "status", "evidence"],
+                "additionalProperties": False,
+            }
+            return {
+                "type": "object",
+                "properties": {
+                    "overall_suitability_score": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                    },
+                    "essential_requirement_coverage": {
+                        "type": "array",
+                        "items": coverage_schema,
+                        "maxItems": 20,
+                    },
+                    "relevant_experience": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "claim": {"type": "string", "maxLength": 300},
+                                "evidence": {"type": "string", "maxLength": 300},
+                            },
+                            "required": ["claim", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 20,
+                    },
+                    "missing_qualifications": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "qualification": {"type": "string", "maxLength": 200},
+                                "evidence": {"type": "string", "maxLength": 300},
+                            },
+                            "required": ["qualification", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 20,
+                    },
+                    "unavailable_information": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "requirement": {"type": "string", "maxLength": 200},
+                                "reason": {"type": "string", "maxLength": 300},
+                            },
+                            "required": ["requirement", "reason"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 20,
+                    },
+                    "potential_disqualifying_conditions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "condition": {"type": "string", "maxLength": 300},
+                                "status": {"type": "string", "maxLength": 100},
+                                "evidence": {"type": "string", "maxLength": 300},
+                            },
+                            "required": ["condition", "status", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 20,
+                    },
+                    "evidence": {
+                        "type": "array",
+                        "items": evidence_schema,
+                        "maxItems": 20,
+                    },
+                    "recommendation": {
+                        "type": "string",
+                        "enum": [
+                            "apply",
+                            "apply_with_caution",
+                            "do_not_apply",
+                            "need_more_information",
+                        ],
+                    },
+                    "explanation": {"type": "string", "maxLength": 6000},
+                },
+                "required": [
+                    "overall_suitability_score",
+                    "essential_requirement_coverage",
+                    "relevant_experience",
+                    "missing_qualifications",
+                    "unavailable_information",
+                    "potential_disqualifying_conditions",
+                    "evidence",
+                    "recommendation",
+                    "explanation",
+                ],
+                "additionalProperties": False,
+            }
+        if "application_document" in payload:
+            return {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "maxLength": 30000},
+                    "claims": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string", "maxLength": 2000},
+                                "evidence": {"type": "string", "maxLength": 2000},
+                            },
+                            "required": ["text", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 50,
+                    },
+                    "employer_answers": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string",
+                            "maxLength": 8000,
+                        },
+                    },
+                },
+                "required": ["content", "claims", "employer_answers"],
+                "additionalProperties": False,
+            }
         jobs = payload.get("jobs")
         if not isinstance(payload.get("candidate"), dict) or not isinstance(jobs, list):
             return "json"
@@ -282,6 +429,16 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
         compact_jobs = []
         for job in jobs:
             skill_names = list(job.skills.values_list("name", flat=True))[:15]
+            required_skills = list(
+                dict.fromkeys([
+                    *skill_names,
+                    *(
+                        job.required_skills
+                        if isinstance(getattr(job, "required_skills", None), list)
+                        else []
+                    ),
+                ])
+            )[:20]
             compact_jobs.append(
                 SimpleNamespace(
                     pk=job.pk,
@@ -289,6 +446,24 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
                     company_name=job.company_name[:200],
                     description=job.description[:1_200],
                     min_years_experience=job.min_years_experience,
+                    required_skills=required_skills,
+                    preferred_skills=list(
+                        getattr(job, "preferred_skills", []) or []
+                    )[:10],
+                    education_requirements=list(
+                        getattr(job, "education_requirements", []) or []
+                    )[:5],
+                    responsibilities=list(
+                        getattr(job, "responsibilities", []) or []
+                    )[:5],
+                    eligible_regions=list(
+                        getattr(job, "eligible_regions", []) or []
+                    )[:5],
+                    requirements_evidence=getattr(
+                        job,
+                        "requirements_evidence",
+                        {},
+                    ),
                     skills=SimpleNamespace(
                         values_list=lambda *args, _names=skill_names, **kwargs: _names
                     ),
@@ -310,10 +485,12 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
             value = candidate_data.get(field)
             if isinstance(value, str) and value:
                 compact[field] = value[:limit]
+        years = candidate_data.get("years_of_experience")
+        if isinstance(years, (int, float)) and not isinstance(years, bool):
+            compact["years_of_experience"] = years
         for field, count, limit in (
             ("skills", 12, 60),
             ("transferable_skills", 4, 60),
-            ("achievements", 4, 80),
         ):
             value = candidate_data.get(field)
             if isinstance(value, list):
@@ -323,17 +500,53 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
 
         experiences = candidate_data.get("experience")
         if isinstance(experiences, list):
-            compact["experience"] = [
+            compact["experience"] = []
+            for entry in experiences[:2]:
+                if not isinstance(entry, dict):
+                    continue
+                compact_entry = {}
+                for field, limit in (
+                    ("title", 100),
+                    ("job_title", 100),
+                    ("company", 100),
+                    ("description", 160),
+                    ("start_date", 30),
+                    ("end_date", 30),
+                ):
+                    value = entry.get(field)
+                    if isinstance(value, str) and value:
+                        compact_entry[field] = value[:limit]
+                if isinstance(entry.get("currently_working"), bool):
+                    compact_entry["currently_working"] = entry["currently_working"]
+                for field, count, limit in (
+                    ("responsibilities", 3, 120),
+                    ("technologies", 8, 60),
+                    ("outcomes", 3, 120),
+                    ("skills", 8, 60),
+                ):
+                    value = entry.get(field)
+                    if isinstance(value, list):
+                        compact_entry[field] = [
+                            item[:limit] for item in value[:count]
+                            if isinstance(item, str)
+                        ]
+                compact["experience"].append(compact_entry)
+        career_progression = candidate_data.get("career_progression")
+        if isinstance(career_progression, list):
+            compact["career_progression"] = [
                 {
-                    key: entry[key][:limit]
-                    for key, limit in (
-                        ("title", 100),
-                        ("company", 100),
-                        ("description", 160),
+                    key: entry[key][:100] if isinstance(entry[key], str) else entry[key]
+                    for key in (
+                        "title",
+                        "organization",
+                        "start_date",
+                        "end_date",
+                        "currently_working",
                     )
-                    if isinstance(entry.get(key), str)
+                    if isinstance(entry.get(key), (str, bool))
+                    and entry.get(key) is not None
                 }
-                for entry in experiences[:2]
+                for entry in career_progression[:5]
                 if isinstance(entry, dict)
             ]
         education = candidate_data.get("education")
@@ -349,18 +562,89 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
             ]
         projects = candidate_data.get("projects")
         if isinstance(projects, list):
-            compact["projects"] = [
-                {
-                    key: entry[key][:100]
+            compact["projects"] = []
+            for entry in projects[:2]:
+                if not isinstance(entry, dict):
+                    continue
+                compact_entry = {
+                    key: entry[key][:120]
                     for key in ("name", "role", "description")
                     if isinstance(entry.get(key), str)
                 }
-                for entry in projects[:1]
-                if isinstance(entry, dict)
-            ]
+                for field, count, limit in (
+                    ("technologies", 8, 60),
+                    ("outcomes", 3, 120),
+                    ("skills", 8, 60),
+                ):
+                    value = entry.get(field)
+                    if isinstance(value, list):
+                        compact_entry[field] = [
+                            item[:limit] for item in value[:count]
+                            if isinstance(item, str)
+                        ]
+                compact["projects"].append(compact_entry)
+        for field, count in (("certifications", 4), ("achievements", 6)):
+            records = candidate_data.get(field)
+            if isinstance(records, list):
+                compact[field] = [
+                    {
+                        key: entry[key][:120] if isinstance(entry[key], str) else entry[key]
+                        for key in (
+                            (
+                                "name",
+                                "issuing_organization",
+                                "issue_date",
+                                "expiration_date",
+                            )
+                            if field == "certifications"
+                            else (
+                                "title",
+                                "description",
+                                "outcome",
+                                "metric",
+                                "achieved_on",
+                            )
+                        )
+                        if isinstance(entry.get(key), (str, int, float))
+                        and not isinstance(entry.get(key), bool)
+                    }
+                    for entry in records[:count]
+                    if isinstance(entry, dict)
+                ]
         return compact
 
     def extract(self, text: str) -> dict[str, Any]:
         result = super().extract(text)
         result["extraction_method"] = "ollama"
         return result
+
+    def assess_application(
+        self,
+        candidate_text: str,
+        candidate_data: dict[str, Any],
+        job: Any,
+    ) -> dict[str, Any]:
+        return super().assess_application(
+            candidate_text=candidate_text[:3_000],
+            candidate_data=self._compact_candidate_data(candidate_data),
+            job=job,
+        )
+
+    def generate_application_document(
+        self,
+        *,
+        document_type: str,
+        candidate_text: str,
+        candidate_data: dict[str, Any],
+        job: Any,
+        instructions: str = "",
+        questions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return super().generate_application_document(
+            document_type=document_type,
+            candidate_text=candidate_text[:3_000],
+            candidate_data=self._compact_candidate_data(candidate_data),
+            job=job,
+            instructions=instructions,
+            questions=questions,
+        )

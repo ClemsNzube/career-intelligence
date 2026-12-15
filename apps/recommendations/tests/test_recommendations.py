@@ -214,6 +214,13 @@ class JobRecommendationsAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(evaluate.call_count, 1)
+        candidate_data = evaluate.call_args.kwargs["candidate_data"]
+        self.assertIn("Python", candidate_data["skills"])
+        self.assertEqual(
+            candidate_data["experience"][0]["job_title"],
+            "Backend Engineer",
+        )
+        self.assertEqual(candidate_data["years_of_experience"], 5)
         results = response.data["results"]
         self.assertEqual(len(results), 3)
         for item in results:

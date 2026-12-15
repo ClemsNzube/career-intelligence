@@ -2,8 +2,8 @@ from mimetypes import guess_type
 
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from django.db import transaction
+from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiRequest, extend_schema, extend_schema_view
 from rest_framework import generics, status
@@ -14,7 +14,9 @@ from rest_framework.views import APIView
 
 from apps.skills.models import Skill
 from apps.users.api.cv_serializers import CVDocumentSerializer
-from apps.users.models import CVDocument, CareerProfile
+from apps.users.api.serializers import CandidateSuggestionSerializer
+from apps.users.models import CandidateSuggestion, CVDocument, CareerProfile
+from apps.users.services.candidate_suggestions import review_candidate_suggestion
 
 
 @extend_schema_view(
@@ -40,6 +42,8 @@ class CVDocumentListCreateAPIView(generics.ListCreateAPIView):
     parser_classes = [MultiPartParser]
 
     def get_queryset(self):
+        if not self.request.user.is_authenticated:
+            return CVDocument.objects.none()
         return CVDocument.objects.filter(user=self.request.user)
 
 
@@ -49,6 +53,8 @@ class CVDocumentDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
     http_method_names = ["get", "patch", "delete", "head", "options"]
 
     def get_queryset(self):
+        if not self.request.user.is_authenticated:
+            return CVDocument.objects.none()
         return CVDocument.objects.filter(user=self.request.user)
 
     def perform_destroy(self, instance):
@@ -113,7 +119,11 @@ class CVDocumentApproveAPIView(APIView):
             if known_skills:
                 profile.skills.add(*known_skills)
             summary = extracted_data.get("summary", "")
-            if isinstance(summary, str) and summary.strip():
+            if (
+                isinstance(summary, str)
+                and summary.strip()
+                and not profile.bio.strip()
+            ):
                 profile.bio = summary.strip()
                 profile.save(update_fields=["bio", "updated_at"])
 
@@ -121,3 +131,74 @@ class CVDocumentApproveAPIView(APIView):
             document.reviewed_at = timezone.now()
             document.save(update_fields=["status", "reviewed_at", "updated_at"])
         return Response(CVDocumentSerializer(document).data)
+
+
+class CVDocumentSuggestionListAPIView(generics.ListAPIView):
+    serializer_class = CandidateSuggestionSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if not self.request.user.is_authenticated:
+            return CandidateSuggestion.objects.none()
+        get_object_or_404(
+            CVDocument,
+            pk=self.kwargs["pk"],
+            user=self.request.user,
+        )
+        return CandidateSuggestion.objects.filter(
+            cv_document_id=self.kwargs["pk"],
+            cv_document__user=self.request.user,
+        )
+
+
+class CandidateSuggestionDetailAPIView(generics.RetrieveUpdateAPIView):
+    serializer_class = CandidateSuggestionSerializer
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "patch", "head", "options"]
+
+    def get_queryset(self):
+        if not self.request.user.is_authenticated:
+            return CandidateSuggestion.objects.none()
+        return CandidateSuggestion.objects.filter(
+            cv_document__user=self.request.user,
+        ).select_related("cv_document")
+
+
+class CandidateSuggestionReviewAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+    approve = True
+
+    @extend_schema(
+        summary="Approve or reject one candidate suggestion",
+        description=(
+            "Apply an approved suggestion to the authenticated user's career profile. "
+            "Duplicate records are not created and existing records are never overwritten."
+        ),
+        request=None,
+        responses=OpenApiTypes.OBJECT,
+        tags=["Candidate CVs"],
+    )
+    def post(self, request, pk):
+        suggestion = get_object_or_404(
+            CandidateSuggestion.objects.select_related("cv_document"),
+            pk=pk,
+            cv_document__user=request.user,
+        )
+        duplicate = review_candidate_suggestion(
+            suggestion,
+            approve=self.approve,
+        )
+        return Response(
+            {
+                "suggestion": CandidateSuggestionSerializer(suggestion).data,
+                "duplicate": duplicate,
+            }
+        )
+
+
+class CandidateSuggestionApproveAPIView(CandidateSuggestionReviewAPIView):
+    approve = True
+
+
+class CandidateSuggestionRejectAPIView(CandidateSuggestionReviewAPIView):
+    approve = False

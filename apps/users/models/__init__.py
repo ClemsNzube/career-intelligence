@@ -6,5 +6,18 @@ from .experience import Experience
 from .certification import Certification
 from .project import Project
 from .cv_document import CVDocument
+from .achievement import Achievement
+from .candidate_suggestion import CandidateSuggestion
 
-__all__ = ["CareerProfile", "CareerPreferences", "Education", "Experience", "Certification", "Project", "CVDocument", "User"]
+__all__ = [
+    "CareerProfile",
+    "CareerPreferences",
+    "Education",
+    "Experience",
+    "Certification",
+    "Project",
+    "Achievement",
+    "CVDocument",
+    "CandidateSuggestion",
+    "User",
+]

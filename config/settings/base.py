@@ -152,6 +152,14 @@ AI_PROVIDER = os.getenv("AI_PROVIDER", "ollama")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "120"))
+JOB_SOURCE_HTTP_TIMEOUT = float(os.getenv("JOB_SOURCE_HTTP_TIMEOUT", "20"))
+JOB_SOURCE_USER_AGENT = os.getenv(
+    "JOB_SOURCE_USER_AGENT",
+    "CareerIntelligenceJobAggregator/1.0",
+)
+ADZUNA_APP_ID = os.getenv("ADZUNA_APP_ID", "")
+ADZUNA_APP_KEY = os.getenv("ADZUNA_APP_KEY", "")
+JOOBLE_API_KEY = os.getenv("JOOBLE_API_KEY", "")
 
 
 # Email

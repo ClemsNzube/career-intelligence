@@ -2,12 +2,18 @@ from django.urls import path
 
 from .health import health_check
 from .cv_views import (
+    CandidateSuggestionApproveAPIView,
+    CandidateSuggestionDetailAPIView,
+    CandidateSuggestionRejectAPIView,
     CVDocumentApproveAPIView,
     CVDocumentDetailAPIView,
     CVDocumentDownloadAPIView,
     CVDocumentListCreateAPIView,
+    CVDocumentSuggestionListAPIView,
 )
 from .views import (
+    AchievementDetailAPIView,
+    AchievementListCreateAPIView,
     CareerPreferencesDetailAPIView,
     CareerPreferencesListCreateAPIView,
     CareerProfileDetailAPIView,
@@ -28,7 +34,11 @@ urlpatterns = [
     path('cvs/', CVDocumentListCreateAPIView.as_view(), name='cv-list'),
     path('cvs/<int:pk>/download/', CVDocumentDownloadAPIView.as_view(), name='cv-download'),
     path('cvs/<int:pk>/approve/', CVDocumentApproveAPIView.as_view(), name='cv-approve'),
+    path('cvs/<int:pk>/suggestions/', CVDocumentSuggestionListAPIView.as_view(), name='cv-suggestion-list'),
     path('cvs/<int:pk>/', CVDocumentDetailAPIView.as_view(), name='cv-detail'),
+    path('candidate-suggestions/<int:pk>/', CandidateSuggestionDetailAPIView.as_view(), name='candidate-suggestion-detail'),
+    path('candidate-suggestions/<int:pk>/approve/', CandidateSuggestionApproveAPIView.as_view(), name='candidate-suggestion-approve'),
+    path('candidate-suggestions/<int:pk>/reject/', CandidateSuggestionRejectAPIView.as_view(), name='candidate-suggestion-reject'),
     path('profiles/', CareerProfileListCreateAPIView.as_view(), name='profile-list'),
     path('profiles/<int:pk>/skill-suggestions/', CareerProfileSkillSuggestionsAPIView.as_view(), name='profile-skill-suggestions'),
     path('profiles/<int:pk>/', CareerProfileDetailAPIView.as_view(), name='profile-detail'),
@@ -42,4 +52,6 @@ urlpatterns = [
     path('certifications/<int:pk>/', CertificationDetailAPIView.as_view(), name='certification-detail'),
     path('projects/', ProjectListCreateAPIView.as_view(), name='project-list'),
     path('projects/<int:pk>/', ProjectDetailAPIView.as_view(), name='project-detail'),
+    path('achievements/', AchievementListCreateAPIView.as_view(), name='achievement-list'),
+    path('achievements/<int:pk>/', AchievementDetailAPIView.as_view(), name='achievement-detail'),
 ]

@@ -9,6 +9,7 @@ from apps.users.services.cv_parser import (
     extract_cv_text,
 )
 from apps.intelligence.ai.providers.base import AIProviderError
+from apps.users.services.candidate_suggestions import create_candidate_suggestions
 
 
 def process_cv_document(
@@ -60,4 +61,5 @@ def process_cv_document(
             "updated_at",
         ]
     )
+    create_candidate_suggestions(document, structured_data)
     return document

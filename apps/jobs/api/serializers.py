@@ -42,7 +42,10 @@ class JobSourceListingSerializer(serializers.ModelSerializer):
             "source",
             "source_listing_id",
             "source_url",
+            "posted_at",
+            "expires_at",
             "application_url",
+            "is_active",
             "first_seen_at",
             "last_seen_at",
         ]
@@ -51,10 +54,40 @@ class JobSourceListingSerializer(serializers.ModelSerializer):
 
 class JobSerializer(serializers.ModelSerializer):
     skills = SkillNamesField(required=False, allow_null=True)
+    required_skills = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
+    preferred_skills = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
+    eligible_regions = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
+    experience_requirements = serializers.DictField(required=False)
+    education_requirements = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
+    responsibilities = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+    )
     source_listings = JobSourceListingSerializer(many=True, read_only=True)
 
     class Meta:
         model = Job
+        extra_kwargs = {
+            "source": {"required": False, "allow_blank": True},
+            "required_skills": {"required": False},
+            "preferred_skills": {"required": False},
+            "eligible_regions": {"required": False},
+            "experience_requirements": {"required": False},
+            "education_requirements": {"required": False},
+            "responsibilities": {"required": False},
+        }
         fields = [
             "id",
             "title",
@@ -64,19 +97,44 @@ class JobSerializer(serializers.ModelSerializer):
             "work_type",
             "employment_type",
             "industry",
+            "country",
+            "region",
             "min_years_experience",
             "application_url",
             "source",
             "external_id",
             "posted_at",
             "expires_at",
+            "salary_min",
+            "salary_max",
+            "salary_currency",
+            "salary_period",
+            "required_skills",
+            "preferred_skills",
+            "eligible_regions",
+            "experience_requirements",
+            "education_requirements",
+            "responsibilities",
+            "requirements_evidence",
+            "intelligence_provider",
+            "intelligence_updated_at",
+            "is_active",
             "skills",
             "source_listings",
             "created_at",
             "updated_at",
             "is_expired",
         ]
-        read_only_fields = ["id", "created_at", "updated_at", "is_expired"]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+            "is_expired",
+            "is_active",
+            "requirements_evidence",
+            "intelligence_provider",
+            "intelligence_updated_at",
+        ]
 
     def validate(self, attrs):
         for field_name in [
@@ -111,6 +169,39 @@ class JobSerializer(serializers.ModelSerializer):
 
         if attrs.get("employment_type") and attrs["employment_type"] not in employment_type_choices:
             raise serializers.ValidationError({"employment_type": "Invalid employment type."})
+
+        salary_min = attrs.get(
+            "salary_min",
+            self.instance.salary_min if self.instance is not None else None,
+        )
+        salary_max = attrs.get(
+            "salary_max",
+            self.instance.salary_max if self.instance is not None else None,
+        )
+        if salary_min is not None and salary_max is not None and salary_min > salary_max:
+            raise serializers.ValidationError(
+                {"salary_max": "Salary maximum must be greater than or equal to salary minimum."}
+            )
+
+        for field_name in (
+            "required_skills",
+            "preferred_skills",
+            "eligible_regions",
+            "education_requirements",
+            "responsibilities",
+        ):
+            value = attrs.get(field_name)
+            if value is not None and (
+                not isinstance(value, list)
+                or any(not isinstance(item, str) or not item.strip() for item in value)
+            ):
+                raise serializers.ValidationError(
+                    {field_name: "Expected a list of non-empty strings."}
+                )
+        for field_name in ("experience_requirements",):
+            value = attrs.get(field_name)
+            if value is not None and not isinstance(value, dict):
+                raise serializers.ValidationError({field_name: "Expected an object."})
 
         external_id = (attrs.get("external_id") or "").strip()
         if external_id:
@@ -180,6 +271,13 @@ class JobSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         skill_names = validated_data.pop("skills", None)
+        if (
+            "description" in validated_data
+            and validated_data["description"] != instance.description
+        ):
+            instance.requirements_evidence = {}
+            instance.intelligence_provider = ""
+            instance.intelligence_updated_at = None
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)

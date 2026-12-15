@@ -1,3 +1,9 @@
-from .job import Job, JobIngestionLog, JobSource, JobSourceListing
+from .job import Job, JobIngestionLog, JobSource, JobSourceListing, JobSourceRun
 
-__all__ = ["Job", "JobIngestionLog", "JobSource", "JobSourceListing"]
+__all__ = [
+    "Job",
+    "JobIngestionLog",
+    "JobSource",
+    "JobSourceListing",
+    "JobSourceRun",
+]

@@ -17,6 +17,8 @@ class Project(models.Model):
     repository_url = models.URLField(max_length=500, blank=True)
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
+    technologies = models.JSONField(default=list, blank=True)
+    outcomes = models.JSONField(default=list, blank=True)
     skills_used = models.ManyToManyField(Skill, related_name="projects", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

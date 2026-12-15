@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.applications.models import JobApplication
+from apps.intelligence.candidates.services import build_candidate_intelligence
 from apps.intelligence.ai.providers import get_intelligence_provider
 from apps.intelligence.ai.providers.base import (
     AIProviderConfigurationError,
@@ -17,6 +18,7 @@ from apps.intelligence.ai.providers.base import (
 )
 from apps.jobs.models import Job
 from apps.recommendations.api.serializers import RecommendationSerializer
+from apps.recommendations.selectors.recommendation_selectors import get_profile_for_user
 from apps.recommendations.services.recommend_jobs import DEFAULT_RECOMMENDATION_LIMIT, get_recommended_jobs
 from apps.users.models import CVDocument
 
@@ -94,6 +96,9 @@ class JobRecommendationsAPIView(GenericAPIView):
         recommendations = get_recommended_jobs(request.user, limit=None)
         if recommendations is None:
             return Response({"detail": "No career profile found for this user."}, status=status.HTTP_404_NOT_FOUND)
+        profile = get_profile_for_user(request.user)
+        if profile is None:
+            return Response({"detail": "No career profile found for this user."}, status=status.HTTP_404_NOT_FOUND)
 
         if include_ai:
             try:
@@ -124,7 +129,9 @@ class JobRecommendationsAPIView(GenericAPIView):
                 shortlist = recommendations[:AI_RERANK_SHORTLIST_SIZE]
                 evaluations = provider.evaluate_jobs(
                     candidate_text=candidate_document.extracted_text,
-                    candidate_data=candidate_document.extracted_data,
+                    candidate_data=build_candidate_intelligence(
+                        profile
+                    ),
                     jobs=[item["job"] for item in shortlist],
                 )
             except AIProviderConfigurationError as exc:

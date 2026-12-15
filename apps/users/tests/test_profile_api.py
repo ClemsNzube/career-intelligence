@@ -33,6 +33,7 @@ class CareerProfileAPITest(APITestCase):
             preferred_locations=["Remote"],
             preferred_work_type="remote",
         )
+        self.client.force_authenticate(user=self.user)
 
     def test_profile_endpoint_list_and_detail(self):
         list_url = reverse("profile-list")
@@ -190,3 +191,60 @@ class CareerProfileAPITest(APITestCase):
         response = self.client.post(url, payload, format="json")
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Project.objects.count(), 1)
+
+    def test_achievement_endpoint_persists_structured_outcomes(self):
+        response = self.client.post(
+            reverse("achievement-list"),
+            {
+                "career_profile": self.profile.pk,
+                "title": "Reduced deployment time",
+                "description": "Automated the deployment pipeline.",
+                "outcome": "Deployments became faster.",
+                "metric": "30%",
+                "achieved_on": "2024-01-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["metric"], "30%")
+
+    def test_profile_and_record_apis_are_scoped_to_the_authenticated_owner(self):
+        other_user = User.objects.create_user(
+            username="other-api-user",
+            email="other-api-user@example.com",
+            password="password123",
+        )
+        other_profile = CareerProfile.objects.create(user=other_user)
+        other_experience = Experience.objects.create(
+            career_profile=other_profile,
+            job_title="Engineer",
+            company="Other Corp",
+        )
+
+        profile_response = self.client.get(
+            reverse("profile-detail", args=[other_profile.pk])
+        )
+        record_response = self.client.get(
+            reverse("experience-detail", args=[other_experience.pk])
+        )
+        foreign_create_response = self.client.post(
+            reverse("experience-list"),
+            {
+                "career_profile": other_profile.pk,
+                "job_title": "Engineer",
+                "company": "Other Corp",
+            },
+            format="json",
+        )
+
+        self.assertEqual(profile_response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(record_response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(foreign_create_response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_profile_api_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(reverse("profile-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

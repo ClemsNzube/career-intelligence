@@ -10,9 +10,16 @@ with deterministic explanations.
   and projects.
 - Private PDF/DOCX CV uploads with text extraction, editable structured
   suggestions, and explicit approval before candidate-profile updates.
+- Evidence-backed CV suggestions for experience, education, projects,
+  certifications, achievements, skills, and career level. Each suggestion can be
+  reviewed independently without overwriting existing profile data.
 - Job listing, filtering, management, and ingestion endpoints.
-- Per-source listing provenance, original source/application links, and
-  cross-source duplicate consolidation.
+- Scheduled Greenhouse and Lever job-board ingestion with retries, expiry and
+  stale-listing archiving, and source-specific provenance.
+- Normalized salary, work eligibility, experience, skills, education, and
+  responsibility data; optional evidence-backed AI requirement extraction.
+- Conservative cross-source duplicate consolidation using source IDs, canonical
+  URLs, or exact job details.
 - Rule-based matching across skills, experience, work type, location, and title.
 - Hybrid recommendations combining rule-based scores (60%) and semantic
   similarity (40%) when both profile and job embeddings are available.
@@ -78,6 +85,10 @@ AI_PROVIDER=ollama
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5:7b
 OLLAMA_TIMEOUT=120
+JOB_SOURCE_HTTP_TIMEOUT=20
+ADZUNA_APP_ID=
+ADZUNA_APP_KEY=
+JOOBLE_API_KEY=
 ```
 
 Generate a suitable local secret with:
@@ -109,27 +120,257 @@ at `http://127.0.0.1:8000/api/docs/`.
 | `GET`, `POST` | `/api/experience/` | List or create experience entries |
 | `GET`, `POST` | `/api/certifications/` | List or create certifications |
 | `GET`, `POST` | `/api/projects/` | List or create projects |
+| `GET`, `POST` | `/api/achievements/` | List or create measurable achievements |
 | `GET`, `POST` | `/api/jobs/` | List or create jobs |
 | `POST` | `/api/jobs/ingest/` | Ingest job postings |
+| `GET` | `/api/jobs/sources/health/` | Admin-only source health and latest run status |
 | `GET` | `/api/jobs/{id}/match/` | Get a rule-based match for one job |
 | `GET` | `/api/recommendations/` | Get the authenticated user's ranked recommendations |
 | `GET`, `POST` | `/api/cvs/` | List or upload the authenticated user's CVs |
 | `GET`, `PATCH`, `DELETE` | `/api/cvs/{id}/` | Review/edit extraction or delete a CV |
 | `GET` | `/api/cvs/{id}/download/` | Download the original CV |
 | `POST` | `/api/cvs/{id}/approve/` | Apply reviewed summary and known skills to the career profile |
+| `GET` | `/api/cvs/{id}/suggestions/` | List evidence-backed suggestions for a CV |
+| `GET`, `PATCH` | `/api/candidate-suggestions/{id}/` | View or edit one pending suggestion |
+| `POST` | `/api/candidate-suggestions/{id}/approve/` | Approve one suggestion for the career profile |
+| `POST` | `/api/candidate-suggestions/{id}/reject/` | Reject one suggestion |
 | `GET`, `POST` | `/api/applications/` | List or track jobs for the authenticated user |
+| `GET`, `POST` | `/api/applications/{id}/assessment/` | Generate or retrieve suitability assessment |
+| `GET`, `POST` | `/api/applications/{id}/documents/` | View or generate application documents |
+| `PATCH` | `/api/applications/documents/{id}/` | Create an edited document version |
+| `POST` | `/api/applications/documents/{id}/approve/` | Approve a document for submission |
+| `POST` | `/api/applications/documents/{id}/reject/` | Reject a document |
+| `POST` | `/api/applications/{id}/submit-email/` | Submit an approved document by email with explicit confirmation |
+| `POST` | `/api/applications/{id}/submit-manual/` | Record a manual or portal submission |
+| `GET` | `/api/applications/submissions/` | View the authenticated user's submission history |
 | `GET` | `/api/applications/dashboard/` | Get tracking counts, scheduled follow-ups, and recent applications |
 | `GET` | `/api/applications/follow-ups/` | Get due or overdue follow-ups |
 | `GET` | `/api/applications/stats/` | Get application-status counts |
+
+### Intelligent application workspace
+
+Applications retain the existing saved/applied/interview/offer/rejected/
+withdrawn status history and add separate preparation and submission states.
+They are private to the authenticated owner.
+
+Create an application for a discovered or recommended job, then use:
+
+```text
+POST /api/applications/{id}/assessment/
+GET  /api/applications/{id}/assessment/
+POST /api/applications/{id}/documents/
+PATCH /api/applications/documents/{document_id}/
+POST /api/applications/documents/{document_id}/approve/
+POST /api/applications/documents/{document_id}/reject/
+```
+
+Assessment uses approved career profile information and, when available, the
+latest approved CV. It separates confirmed missing qualifications from
+information that was unavailable. Every assessment conclusion includes
+candidate and job evidence where a provider supplies it. The provider is
+selected by `AI_PROVIDER`; OpenAI and Ollama use the same evidence-validation
+contract. Provider failures return explicit 502/503 responses instead of
+silently fabricating a result.
+
+Generate cover letters, application emails, screening responses,
+employer-specific answers, or CV tailoring recommendations:
+
+```json
+{
+  "document_type": "cover_letter",
+  "instructions": "Keep it concise and emphasize backend experience.",
+  "questions": ["Why do you want to work here?"]
+}
+```
+
+Generated claims are checked against approved candidate information or the job
+listing. Unsupported claims are rejected. Editing a document creates a new
+immutable version; drafts, approved, and rejected versions remain in the
+workspace.
+
+Email submission uses the existing Django email backend and never sends before
+the user approves both the document and the external action. An email request
+requires `document_id`, `recipient`, `subject`, and `"confirmed": true`.
+
+For employer portals and unsupported application methods, preserve the original
+job URL and record manual completion only with
+`{"confirmed": true, "confirmation_reference": "optional reference"}`. The API
+does not attempt to bypass CAPTCHAs, authentication, or portal restrictions.
+
+### Job discovery and aggregation
+
+The ingestion service uses the documented public endpoints for configured
+employer career sites; it is not a general job-search API and does not scrape
+pages:
+
+- [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) exposes
+  published jobs for a specific board token. Register one source per employer.
+- [Lever Postings API](https://github.com/Lever/postings-api) exposes published
+  jobs for a specific employer site, with global and EU endpoints. It does not
+  provide full-text search across employers.
+
+Create a Greenhouse source (use the employer's actual board token and name):
+
+```bash
+python manage.py register_job_source \
+  --slug acme-greenhouse \
+  --name "Acme" \
+  --connector greenhouse \
+  --config '{"board_token":"acme","company_name":"Acme"}' \
+  --base-url https://boards.greenhouse.io/acme
+```
+
+Create a Lever source:
+
+```bash
+python manage.py register_job_source \
+  --slug beta-lever \
+  --name "Beta" \
+  --connector lever \
+  --config '{"site":"beta","region":"eu","company_name":"Beta"}' \
+  --base-url https://jobs.eu.lever.co/beta
+```
+
+`region` is `global` (the default) or `eu`. The registered source name is used
+as the company fallback when `company_name` is not configured. Source
+configuration is stored in the database; it should contain public board/site
+identifiers, not credentials.
+
+Additional permitted discovery connectors are:
+
+- [Adzuna](https://developer.adzuna.com/overview), which uses `ADZUNA_APP_ID`
+  and `ADZUNA_APP_KEY` and an official REST country search endpoint.
+- Jooble, which uses a partner-issued API key. Regional hosts and API-key
+  requirements differ; configure only a regional host/key pair supplied for
+  that deployment.
+- LinkedIn, in manual-entry mode only. It preserves user-provided listing URLs
+  and manually entered details, but performs no search, scraping, browser
+  automation, or access-control bypass. Automatic LinkedIn ingestion is
+  intentionally disabled until approved partner/API access exists.
+- Indeed, in readiness-only mode. It is not live-ingested until appropriate
+  documented approved API or partner access is available for this use case.
+
+Configure Adzuna credentials through `.env` or source JSON. The country,
+keywords, locations, salary, and employment settings can be source fields or
+JSON configuration:
+
+```bash
+python manage.py register_job_source \
+  --slug adzuna-uk \
+  --name "Adzuna UK" \
+  --connector adzuna \
+  --config '{"country":"gb","keywords":["python","django"],"locations":["London"],"salary_min":50000,"employment_types":["full_time","contract"],"remote_only":false,"max_pages":5}' \
+  --search-keywords "python,django" \
+  --countries "gb" \
+  --locations "London" \
+  --employment-types "full_time,contract"
+```
+
+Configure Jooble with the key from your Jooble/Jooble partner account:
+
+```bash
+python manage.py register_job_source \
+  --slug jooble-de \
+  --name "Jooble Germany" \
+  --connector jooble \
+  --config '{"api_key":"replace-me","region":"eu","country":"de","region_name":"Berlin","keywords":["python"],"locations":["Berlin"],"currency":"EUR","max_pages":5}' \
+  --search-keywords "python" \
+  --countries "de" \
+  --locations "Berlin"
+```
+
+Jooble API keys may be regional. Use the host supplied by your documented
+account through the optional `api_host` JSON setting; the connector rejects
+invalid hostnames and uses only HTTPS endpoints.
+
+Register manual LinkedIn URLs without claiming live discovery:
+
+```bash
+python manage.py register_job_source \
+  --slug linkedin-manual \
+  --name "LinkedIn (Manual)" \
+  --connector linkedin \
+  --config '{"manual_listings":[{"external_id":"linkedin-123","title":"Python Engineer","company_name":"Example","description":"Manually entered detail","location":"Remote","country":"gb","application_url":"https://www.linkedin.com/jobs/view/123"}]}' \
+  --disabled
+```
+
+Job discovery API filters preserve the existing endpoints:
+
+```text
+GET /api/jobs/?country=gb&location=London&remote_only=true
+GET /api/jobs/?employment_type=contract&salary_min=50000&salary_max=90000
+GET /api/jobs/?source=adzuna-uk&posted_after=2026-12-01T00:00:00Z
+GET /api/jobs/?search=python&include_expired=false
+```
+
+Source health is available to authenticated administrators at
+`GET /api/jobs/sources/health/`. It reports enabled state, poll interval,
+last successful sync, consecutive failures, next fetch time, and latest run
+counts/errors.
+
+Run one configured source immediately:
+
+```bash
+python manage.py ingest_jobs --source acme-greenhouse
+```
+
+Run all enabled sources that are due:
+
+```bash
+python manage.py ingest_jobs
+```
+
+Schedule the due-source command with cron or a systemd timer. For example, run
+it every 15 minutes; each source's persisted interval controls whether a fetch
+is due:
+
+```cron
+*/15 * * * * cd /path/to/career-intelligence && .venv/bin/python manage.py ingest_jobs
+```
+
+Run records, retry counts, errors, and per-listing ingestion logs are available
+in Django admin under Job sources and Job source runs. Retryable HTTP/network
+failures use bounded exponential retries; unsuccessful sources receive a
+persisted exponential retry time. A successful complete source snapshot marks
+previously unseen listings inactive, but never deletes jobs or listing
+provenance. Expired listings and DELETE requests are archived from active
+discovery; application records remain attached. Use
+`GET /api/jobs/?include_expired=true` to include archived jobs.
+
+Listings retain their original source payload, source URL, application URL,
+external ID, publication/expiry dates, and salary when provided. Duplicate
+detection prioritizes a source ID or canonical URL and otherwise requires an
+exact match on company, title, location, work/employment type, and description;
+similar titles or descriptions alone are not merged. If any record in a source
+snapshot fails validation, unseen listings are not marked stale.
+
+Job requirement extraction is opt-in. Pass `--enrich` when running ingestion,
+or set `"enrich_requirements": true` in a source's configuration. The configured
+`AI_PROVIDER` (Ollama or OpenAI) extracts skills, experience, education,
+responsibilities, and explicitly stated eligible regions. Each result must have
+a verbatim quote from the job description; unsupported claims are rejected and
+logged. OpenAI sends descriptions to OpenAI; Ollama keeps processing on the
+configured local service. Without enrichment, the existing deterministic
+extraction and matching behavior remain available.
+
+The connectors intentionally do not use sources whose terms restrict
+third-party redistribution, and do not bypass access controls or use browser
+scraping. Greenhouse and Lever are employer-specific connectors, not global
+search providers; add only employer boards whose permitted use matches the
+application.
 
 ### CV upload and review
 
 Upload a PDF or DOCX as multipart form data using the `file` field. Files are
 limited to 10 MB. Text is extracted locally; scanned PDFs that require OCR are
-reported as failed rather than sent to an external service. Extracted sections
-are saved as editable candidate suggestions and do not change a career profile
-until the owner calls the approve endpoint. Original CV downloads are served
-through an authenticated, owner-scoped endpoint.
+reported as failed rather than sent to an external service. Extracted claims
+include source evidence and remain suggestions until reviewed. Use the CV's
+suggestions endpoint to list them, PATCH a pending suggestion to correct its
+data, then call its approve or reject endpoint. Approved records are added
+without changing existing records; duplicate suggestions do not create
+duplicate records. The legacy CV approve endpoint remains available for its
+summary/known-skill behavior. Candidate and CV APIs require authentication and
+are scoped to the current user's profile.
 
 The default candidate extractor is rule-based and does not require an LLM. CV
 text is not sent to OpenAI or Ollama unless
@@ -140,8 +381,19 @@ for CV interpretation, run Ollama locally, pull the configured model, and set:
 CV_CANDIDATE_INTELLIGENCE_PROVIDER=apps.intelligence.ai.providers.ollama.OllamaIntelligenceProvider
 ```
 
-The original CV remains private, and extracted suggestions still require user
-review and approval before updating the career profile.
+For OpenAI extraction, configure
+`CV_CANDIDATE_INTELLIGENCE_PROVIDER=apps.intelligence.ai.providers.openai.OpenAIIntelligenceProvider`
+and set `OPENAI_API_KEY`. Both AI providers require verbatim evidence for each
+extracted claim and reject unsupported claims. The original CV remains private,
+and extracted suggestions require user review and approval before updating the
+career profile.
+
+Approved work experience, skills, education, projects, certifications, career
+level, and achievements are consolidated for downstream AI evaluation. Rule
+matching also uses approved technical skills, project/experience technologies,
+titles, and dated experience when the profile has no manually supplied years
+of experience. The existing hybrid scoring weights and fallback behavior are
+unchanged.
 
 ### Optional AI job evaluation
 
@@ -233,10 +485,15 @@ Run the intelligence, matching, and recommendation tests:
 
 ```bash
 python manage.py test \
+  apps.intelligence.ai.tests \
+  apps.intelligence.candidates.tests \
   apps.intelligence.embeddings.tests \
   apps.intelligence.explanations.tests \
   apps.intelligence.matching.tests \
   apps.intelligence.similarity.tests \
+  apps.users.tests.test_candidate_suggestions_api \
+  apps.users.tests.test_cv_api \
+  apps.users.tests.test_profile_api \
   apps.recommendations.tests.test_recommendations \
   apps.matching.tests.test_matching_engine
 ```

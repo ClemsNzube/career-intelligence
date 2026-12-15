@@ -149,12 +149,28 @@ class RuleBasedCandidateExtractor(CandidateIntelligenceProvider):
             )
         }
         matched_skills.update(_skill_items(sections["skills"]))
+        skill_evidence = []
+        for name in sorted(matched_skills, key=str.casefold):
+            line = next(
+                (
+                    raw_line.strip()
+                    for raw_line in text.splitlines()
+                    if name.casefold() in raw_line.casefold()
+                ),
+                "",
+            )
+            if line:
+                skill_evidence.append({"name": name, "evidence": line})
         return {
             "summary": "",
             "skills": sorted(matched_skills, key=str.casefold),
+            "skill_evidence": skill_evidence,
             "experience": [{"text": line} for line in sections["experience"]],
             "education": [{"text": line} for line in sections["education"]],
             "projects": [{"text": line} for line in sections["projects"]],
+            "certifications": [],
+            "achievement_items": [],
+            "transferable_skill_evidence": [],
             "extraction_method": "rule_based",
             "review_required": True,
         }

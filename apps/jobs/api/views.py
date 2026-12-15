@@ -1,12 +1,15 @@
 import ast
 import json
+from decimal import Decimal, InvalidOperation
 
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
+from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -30,12 +33,21 @@ class JobListCreateAPIView(ListCreateAPIView):
 
         include_expired = str(self.request.query_params.get("include_expired", "false")).lower() == "true"
         if not include_expired:
-            queryset = queryset.filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+            queryset = queryset.filter(
+                is_active=True,
+            ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
 
         search = self.request.query_params.get("search", "").strip()
         title = self.request.query_params.get("title", "").strip()
         company = self.request.query_params.get("company", "").strip()
         location = self.request.query_params.get("location", "").strip()
+        country = self.request.query_params.get("country", "").strip()
+        region = self.request.query_params.get("region", "").strip()
+        source = self.request.query_params.get("source", "").strip()
+        remote_only = str(self.request.query_params.get("remote_only", "")).lower() == "true"
+        salary_min = self.request.query_params.get("salary_min")
+        salary_max = self.request.query_params.get("salary_max")
+        posted_after = self.request.query_params.get("posted_after")
         work_type = self.request.query_params.get("work_type")
         employment_type = self.request.query_params.get("employment_type")
         skills = self.request.query_params.getlist("skills")
@@ -58,6 +70,39 @@ class JobListCreateAPIView(ListCreateAPIView):
 
         if location:
             queryset = queryset.filter(location__icontains=location)
+        if country:
+            queryset = queryset.filter(country__iexact=country)
+        if region:
+            queryset = queryset.filter(region__icontains=region)
+        if source:
+            queryset = queryset.filter(
+                Q(source__iexact=source)
+                | Q(source_listings__source__slug__iexact=source)
+            ).distinct()
+        if remote_only:
+            queryset = queryset.filter(work_type="remote")
+        if salary_min:
+            try:
+                salary_min = Decimal(str(salary_min))
+                queryset = queryset.filter(
+                    salary_max__isnull=False,
+                    salary_max__gte=salary_min,
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+        if salary_max:
+            try:
+                salary_max = Decimal(str(salary_max))
+                queryset = queryset.filter(
+                    salary_min__isnull=False,
+                    salary_min__lte=salary_max,
+                )
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+        if posted_after:
+            parsed_posted_after = parse_datetime(posted_after)
+            if parsed_posted_after is not None:
+                queryset = queryset.filter(posted_at__gte=parsed_posted_after)
 
         if work_type:
             queryset = queryset.filter(work_type=work_type)
@@ -109,6 +154,10 @@ class JobDetailAPIView(RetrieveUpdateDestroyAPIView):
     ).all()
     serializer_class = JobSerializer
 
+    def perform_destroy(self, instance):
+        instance.is_active = False
+        instance.save(update_fields=["is_active", "updated_at"])
+
 
 class JobMatchAPIView(APIView):
     @extend_schema(
@@ -122,7 +171,7 @@ class JobMatchAPIView(APIView):
             job = Job.objects.prefetch_related(
                 "skills",
                 "source_listings__source",
-            ).get(pk=pk)
+            ).get(pk=pk, is_active=True)
         except Job.DoesNotExist:
             return Response({"detail": "Job not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -135,6 +184,49 @@ class JobMatchAPIView(APIView):
 
         result = match_job_to_profile(profile, job)
         return Response(result, status=status.HTTP_200_OK)
+
+
+@extend_schema(
+    summary="Job source health",
+    description="Return connector configuration and the latest ingestion run for each configured source.",
+    responses=OpenApiTypes.OBJECT,
+    tags=["Jobs"],
+)
+class JobSourceHealthAPIView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request, *args, **kwargs):
+        sources = []
+        for source in JobSource.objects.prefetch_related("runs").all().order_by("slug"):
+            latest_run = source.runs.first()
+            sources.append(
+                {
+                    "slug": source.slug,
+                    "name": source.name,
+                    "connector": source.connector,
+                    "enabled": source.enabled,
+                    "live_ingestion": source.connector not in {"linkedin", "indeed"},
+                    "poll_interval_minutes": source.poll_interval_minutes,
+                    "next_fetch_at": source.next_fetch_at,
+                    "last_successful_sync": source.last_successful_sync,
+                    "consecutive_failures": source.consecutive_failures,
+                    "latest_run": (
+                        {
+                            "status": latest_run.status,
+                            "started_at": latest_run.started_at,
+                            "completed_at": latest_run.completed_at,
+                            "attempt_count": latest_run.attempt_count,
+                            "created_count": latest_run.created_count,
+                            "updated_count": latest_run.updated_count,
+                            "failed_count": latest_run.failed_count,
+                            "error_message": latest_run.error_message,
+                        }
+                        if latest_run
+                        else None
+                    ),
+                }
+            )
+        return Response({"sources": sources}, status=status.HTTP_200_OK)
 
 
 class JobIngestAPIView(APIView):

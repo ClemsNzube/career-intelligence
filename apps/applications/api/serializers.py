@@ -1,6 +1,11 @@
 from rest_framework import serializers
 
-from apps.applications.models import JobApplication
+from apps.applications.models import (
+    ApplicationAssessment,
+    ApplicationDocument,
+    ApplicationSubmission,
+    JobApplication,
+)
 from apps.jobs.api.serializers import JobSerializer
 from apps.jobs.models import Job
 
@@ -21,13 +26,26 @@ class JobApplicationSerializer(serializers.ModelSerializer):
             "job",
             "job_id",
             "status",
+            "preparation_status",
+            "submission_status",
+            "submission_method",
+            "submission_approved_at",
+            "manual_submission_completed_at",
+            "rejection_reason",
+            "candidate_feedback",
             "applied_at",
             "follow_up_at",
             "notes",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "updated_at",
+            "submission_approved_at",
+            "manual_submission_completed_at",
+        ]
         validators = []
 
     def validate(self, attrs):
@@ -58,3 +76,90 @@ class ApplicationDashboardSerializer(serializers.Serializer):
     stats = ApplicationStatsSerializer()
     follow_ups = JobApplicationSerializer(many=True)
     applications = JobApplicationSerializer(many=True)
+
+
+class ApplicationAssessmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApplicationAssessment
+        fields = [
+            "id",
+            "overall_suitability_score",
+            "essential_requirement_coverage",
+            "relevant_experience",
+            "missing_qualifications",
+            "unavailable_information",
+            "potential_disqualifying_conditions",
+            "evidence",
+            "recommendation",
+            "explanation",
+            "provider",
+            "assessed_at",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class ApplicationDocumentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApplicationDocument
+        fields = [
+            "id",
+            "document_type",
+            "content",
+            "status",
+            "version",
+            "provider",
+            "evidence",
+            "generation_context",
+            "edit_note",
+            "approved_at",
+            "rejected_at",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "version",
+            "provider",
+            "evidence",
+            "generation_context",
+            "approved_at",
+            "rejected_at",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_content(self, value):
+        if not value or not value.strip():
+            raise serializers.ValidationError("Document content may not be empty.")
+        return value.strip()
+
+
+class ApplicationSubmissionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApplicationSubmission
+        fields = [
+            "id",
+            "method",
+            "status",
+            "recipient",
+            "subject",
+            "external_url",
+            "approved_at",
+            "submitted_at",
+            "confirmation_reference",
+            "error_message",
+            "metadata",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "approved_at",
+            "submitted_at",
+            "error_message",
+            "created_at",
+            "updated_at",
+        ]
