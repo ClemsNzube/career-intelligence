@@ -33,6 +33,8 @@ with deterministic explanations.
 
 - Python 3.12+
 - Django 6.1 and Django REST Framework
+- SimpleJWT access and refresh tokens with email-based login
+- Next.js, React, TypeScript, Tailwind CSS, and TanStack Query frontend
 - PostgreSQL 16 with the `pgvector` extension
 - FastEmbed (`BAAI/bge-small-en-v1.5`) for local embedding generation
 
@@ -86,6 +88,15 @@ OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5:7b
 OLLAMA_TIMEOUT=120
 JOB_SOURCE_HTTP_TIMEOUT=20
+FRONTEND_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+FRONTEND_BASE_URL=http://localhost:3000
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_HOST_USER=
+EMAIL_HOST_PASSWORD=
+EMAIL_USE_TLS=True
+DEFAULT_FROM_EMAIL=
+GOOGLE_OAUTH_CLIENT_ID=
 ADZUNA_APP_ID=
 ADZUNA_APP_KEY=
 JOOBLE_API_KEY=
@@ -108,11 +119,41 @@ python manage.py runserver
 The API is available at `http://127.0.0.1:8000/`. The interactive API schema is
 at `http://127.0.0.1:8000/api/docs/`.
 
+### 5. Start the frontend
+
+In a second terminal:
+
+```bash
+cd frontend
+cp .env.example .env.local
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`. The frontend requires Node.js 22.18 or newer and
+connects to the Django API at `http://localhost:8000/api` by default.
+
 ## API overview
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/health/` | Health check |
+| `GET` | `/api/auth/csrf/` | Get a CSRF token for auth requests |
+| `POST` | `/api/auth/register/` | Register an inactive account and send an email verification link |
+| `POST` | `/api/auth/verify-email/` | Verify an email address and activate the account |
+| `POST` | `/api/auth/resend-verification/` | Resend a verification link |
+| `POST` | `/api/auth/login/` | Log in by email; returns an access token and sets a refresh cookie |
+| `POST` | `/api/auth/google/` | Verify Google sign-in and create or link an account |
+| `POST` | `/api/auth/refresh/` | Rotate the HttpOnly refresh cookie and return a new access token |
+| `POST` | `/api/auth/logout/` | Revoke the refresh token and clear its cookie |
+| `GET` | `/api/auth/me/` | Get the authenticated user's account |
+| `GET`, `POST` | `/api/onboarding/` | Read or start the authenticated user's career setup |
+| `POST` | `/api/onboarding/interview/` | Continue the AI-guided career interview |
+| `PATCH` | `/api/onboarding/intake/` | Save structured work, education, and skill details for CV generation |
+| `POST` | `/api/onboarding/cv-draft/` | Generate an evidence-backed CV draft |
+| `PATCH` | `/api/onboarding/cv-document/` | Attach an uploaded CV awaiting review |
+| `PATCH` | `/api/onboarding/draft/` | Save edits to a generated CV draft |
+| `POST` | `/api/onboarding/complete/` | Apply reviewed career details to the profile |
 | `GET`, `POST` | `/api/profiles/` | List or create career profiles |
 | `GET`, `PUT`, `PATCH`, `DELETE` | `/api/profiles/{id}/` | Manage a career profile |
 | `GET`, `POST` | `/api/preferences/` | List or create career preferences |
@@ -146,6 +187,49 @@ at `http://127.0.0.1:8000/api/docs/`.
 | `GET` | `/api/applications/dashboard/` | Get tracking counts, scheduled follow-ups, and recent applications |
 | `GET` | `/api/applications/follow-ups/` | Get due or overdue follow-ups |
 | `GET` | `/api/applications/stats/` | Get application-status counts |
+
+### Authentication
+
+Send the access token as `Authorization: Bearer <token>` when calling
+authenticated endpoints. Access tokens expire after 15 minutes; refresh tokens
+are rotated, stored in an HttpOnly cookie, and expire after seven days. The
+frontend keeps access tokens in memory rather than browser storage.
+
+Google sign-in is available at `POST /api/auth/google/`. It accepts a Google
+Identity Services ID token as `{"credential": "<id-token>"}`. Django verifies
+the token signature and audience, requires a verified email, then links the
+Google subject to an existing account with that email or creates a new account.
+The endpoint requires `GOOGLE_OAUTH_CLIENT_ID` in the backend environment.
+Configure a Google OAuth Web client and use its client ID as both
+`GOOGLE_OAUTH_CLIENT_ID` and the frontend's `NEXT_PUBLIC_GOOGLE_CLIENT_ID`.
+Authorize `http://localhost:3000` and `http://127.0.0.1:3000` as JavaScript
+origins during local development.
+
+Authentication requests that use cookies require the CSRF token from
+`/api/auth/csrf/` in the `X-CSRFToken` header. Set `FRONTEND_ORIGINS` to a
+comma-separated list of trusted frontend origins. In production, serve the API
+over HTTPS so the refresh cookie is Secure. When frontend and API are on
+different sites, set `JWT_REFRESH_COOKIE_SAMESITE=None` as well; the local
+development settings use an insecure Lax cookie for localhost HTTP.
+
+Email/password registration requires email verification before sign-in. Django
+development settings print verification messages in the runserver terminal if
+SMTP credentials are not configured. To send real mail through Gmail, enable
+2-Step Verification on the Google account, create an App Password, and put the
+full Gmail address in `EMAIL_HOST_USER` and the App Password in
+`EMAIL_HOST_PASSWORD` in the local `.env` file. Do not use your normal Google
+account password. Development settings automatically use Gmail SMTP when both
+values are set (host `smtp.gmail.com`, port `587`, TLS); otherwise they retain
+the console backend. If `EMAIL_BACKEND` is explicitly set to the console backend
+in `.env`, remove that override or set it to
+`django.core.mail.backends.smtp.EmailBackend`. Set `DEFAULT_FROM_EMAIL` to the
+same Gmail address if needed. For another SMTP provider or production, configure
+`EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS` (or `EMAIL_USE_SSL`),
+`DEFAULT_FROM_EMAIL`, and `FRONTEND_BASE_URL` as appropriate. Verification
+links expire after 24 hours by default; set `EMAIL_VERIFICATION_TIMEOUT` in
+seconds to change this.
+Passwords must be at least 12 characters and pass Django's common-password,
+numeric-password, and personal-information similarity validators.
 
 ### Intelligent application workspace
 
@@ -387,6 +471,24 @@ and set `OPENAI_API_KEY`. Both AI providers require verbatim evidence for each
 extracted claim and reject unsupported claims. The original CV remains private,
 and extracted suggestions require user review and approval before updating the
 career profile.
+
+### Career onboarding
+
+New candidates can start at `/setup` in the frontend. They enter target roles
+and preferences, then either upload a PDF/DOCX CV for extraction and approval,
+or fill in a guided, structured CV form for work history, education, skills,
+projects, and certifications. A live ATS-friendly preview and inline writing
+coach help candidates see how their notes will read. The AI generates one
+editable draft when the candidate is ready, rather than asking repeated
+interview questions. Completing either path saves the approved career
+preferences and profile data; the guided path also creates a downloadable DOCX
+CV. Generated claims are checked against the supplied answers and remain
+editable until the candidate approves the draft.
+
+The generated CV uses the configured `AI_PROVIDER` (`ollama` by default or
+`openai`). OpenAI sends the answers to OpenAI; Ollama processes them through the
+configured local Ollama server. Configure and disclose the provider appropriate
+to your deployment before collecting candidate information.
 
 Approved work experience, skills, education, projects, certifications, career
 level, and achievements are consolidated for downstream AI evaluation. Rule

@@ -39,6 +39,156 @@ class OllamaIntelligenceProvider(StructuredIntelligenceProvider):
 
     @staticmethod
     def _response_format(payload: dict[str, Any]) -> str | dict[str, Any]:
+        if "onboarding_interview" in payload:
+            return {
+                "type": "object",
+                "properties": {
+                    "reply": {"type": "string", "maxLength": 1200},
+                    "ready_for_cv": {"type": "boolean"},
+                },
+                "required": ["reply", "ready_for_cv"],
+                "additionalProperties": False,
+            }
+        if "candidate_cv" in payload:
+            evidence_item = {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "maxLength": 500},
+                    "evidence": {"type": "string", "maxLength": 1000},
+                },
+                "required": ["text", "evidence"],
+                "additionalProperties": False,
+            }
+            return {
+                "type": "object",
+                "properties": {
+                    "headline": {"type": "string", "maxLength": 200},
+                    "headline_evidence": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 1000},
+                        "maxItems": 8,
+                    },
+                    "summary": {"type": "string", "maxLength": 2000},
+                    "summary_evidence": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 2000},
+                        "maxItems": 8,
+                    },
+                    "skills": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "maxLength": 100},
+                                "evidence": {"type": "string", "maxLength": 1000},
+                            },
+                            "required": ["name", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 70,
+                    },
+                    "experience": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "maxLength": 255},
+                                "company": {"type": "string", "maxLength": 255},
+                                "date_range": {"type": "string", "maxLength": 100},
+                                "evidence": {"type": "string", "maxLength": 1500},
+                                "bullets": {
+                                    "type": "array",
+                                    "items": evidence_item,
+                                    "maxItems": 12,
+                                },
+                            },
+                            "required": [
+                                "title",
+                                "company",
+                                "date_range",
+                                "evidence",
+                                "bullets",
+                            ],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 15,
+                    },
+                    "education": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "institution": {"type": "string", "maxLength": 255},
+                                "qualification": {"type": "string", "maxLength": 255},
+                                "field_of_study": {"type": "string", "maxLength": 255},
+                                "date_range": {"type": "string", "maxLength": 100},
+                                "evidence": {"type": "string", "maxLength": 1500},
+                            },
+                            "required": [
+                                "institution",
+                                "qualification",
+                                "field_of_study",
+                                "date_range",
+                                "evidence",
+                            ],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 15,
+                    },
+                    "projects": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "maxLength": 255},
+                                "role": {"type": "string", "maxLength": 255},
+                                "description": {"type": "string", "maxLength": 1000},
+                                "evidence": {"type": "string", "maxLength": 1500},
+                                "bullets": {
+                                    "type": "array",
+                                    "items": evidence_item,
+                                    "maxItems": 12,
+                                },
+                            },
+                            "required": [
+                                "name",
+                                "role",
+                                "description",
+                                "evidence",
+                                "bullets",
+                            ],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 15,
+                    },
+                    "certifications": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "maxLength": 255},
+                                "issuer": {"type": "string", "maxLength": 255},
+                                "evidence": {"type": "string", "maxLength": 1500},
+                            },
+                            "required": ["name", "issuer", "evidence"],
+                            "additionalProperties": False,
+                        },
+                        "maxItems": 20,
+                    },
+                },
+                "required": [
+                    "headline",
+                    "headline_evidence",
+                    "summary",
+                    "summary_evidence",
+                    "skills",
+                    "experience",
+                    "education",
+                    "projects",
+                    "certifications",
+                ],
+                "additionalProperties": False,
+            }
         if "application_assessment" in payload:
             evidence_schema = {
                 "type": "object",

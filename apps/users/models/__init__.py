@@ -8,6 +8,7 @@ from .project import Project
 from .cv_document import CVDocument
 from .achievement import Achievement
 from .candidate_suggestion import CandidateSuggestion
+from .onboarding import OnboardingSession
 
 __all__ = [
     "CareerProfile",
@@ -19,5 +20,6 @@ __all__ = [
     "Achievement",
     "CVDocument",
     "CandidateSuggestion",
+    "OnboardingSession",
     "User",
 ]

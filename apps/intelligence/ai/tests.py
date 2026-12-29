@@ -561,3 +561,303 @@ class OllamaIntelligenceProviderTests(SimpleTestCase):
     def test_factory_rejects_unknown_provider(self):
         with self.assertRaises(AIProviderConfigurationError):
             get_intelligence_provider()
+
+
+class OnboardingIntelligenceProviderTests(SimpleTestCase):
+    def _provider(self, response_data):
+        client = Mock()
+        client.chat.completions.create.return_value = _completion(response_data)
+        return OpenAIIntelligenceProvider(client=client)
+
+    def test_interview_response_is_validated(self):
+        provider = self._provider(
+            {"reply": "What did you build?", "ready_for_cv": False}
+        )
+
+        result = provider.conduct_onboarding_interview(
+            messages=[{"role": "user", "content": "I worked in retail."}],
+            target_roles=["Customer Success"],
+        )
+
+        self.assertEqual(result["reply"], "What did you build?")
+        self.assertFalse(result["ready_for_cv"])
+
+    def test_cv_draft_requires_source_evidence_for_every_candidate_claim(self):
+        source = "I worked as a Backend Engineer at Example Co and built Python services."
+        draft = {
+            "headline": "Backend Engineer",
+            "headline_evidence": [source],
+            "summary": "Backend Engineer who built Python services.",
+            "summary_evidence": [source],
+            "skills": [
+                {"name": "Python", "evidence": "built Python services."}
+            ],
+            "experience": [
+                {
+                    "title": "Backend Engineer",
+                    "company": "Example Co",
+                    "date_range": "",
+                    "evidence": source,
+                    "bullets": [
+                        {
+                            "text": "Built Python services.",
+                            "evidence": "built Python services.",
+                        }
+                    ],
+                }
+            ],
+            "education": [],
+            "projects": [],
+            "certifications": [],
+        }
+        provider = self._provider(draft)
+
+        result = provider.generate_candidate_cv(
+            messages=[{"role": "user", "content": source}],
+            target_roles=["Backend Engineer"],
+            candidate_name="Avery",
+        )
+
+        self.assertEqual(result["experience"][0]["company"], "Example Co")
+        self.assertEqual(result["skills"][0]["name"], "Python")
+        system_prompt = provider.client.chat.completions.create.call_args.kwargs[
+            "messages"
+        ][0]["content"]
+        self.assertIn("one to three specific, action-led bullets", system_prompt)
+        self.assertIn("substantive two- or three-sentence professional summary", system_prompt)
+        self.assertIn("do not imply an outcome or causal relationship", system_prompt)
+
+        draft["experience"][0]["company"] = "Invented Company"
+        with self.assertRaises(AIProviderError):
+            self._provider(draft).generate_candidate_cv(
+                messages=[{"role": "user", "content": source}],
+                target_roles=["Backend Engineer"],
+                candidate_name="Avery",
+            )
+
+    def test_explicit_intake_skills_are_kept_verbatim_instead_of_ai_paraphrases(self):
+        experience_evidence = (
+            "Experience 1: Backend Developer at Example Co (2021 — 2022) | "
+            "Responsibilities: Built an API."
+        )
+        draft = {
+            "headline": "Backend Developer",
+            "headline_evidence": [experience_evidence],
+            "summary": "Backend developer with four years of experience.",
+            "summary_evidence": ["Years of professional experience: 4"],
+            "skills": [
+                {
+                    "name": "Python",
+                    "evidence": "Experience 1 — Responsibilities: Built an API.",
+                },
+                {
+                    "name": "Django REST Framework",
+                    "evidence": "Experience 1 — Responsibilities: Built an API.",
+                },
+            ],
+            "experience": [
+                {
+                    "title": "Backend Developer",
+                    "company": "Example Co",
+                    "date_range": "2021 to 2022",
+                    "evidence": "Backend Developer at Example Co from 2021 to 2022",
+                    "bullets": [
+                        {
+                            "text": "Built an API.",
+                            "evidence": "Responsibilities: Built an API.",
+                        }
+                    ],
+                }
+            ],
+            "education": [],
+            "projects": [],
+            "certifications": [],
+        }
+        messages = [
+            {"role": "user", "content": "Years of professional experience: 4"},
+            {"role": "user", "content": experience_evidence},
+            {"role": "user", "content": "Technical skill: Django"},
+            {"role": "user", "content": "Transferable or soft skill: Communication"},
+            {"role": "user", "content": "Technical skill: django"},
+        ]
+
+        result = self._provider(draft).generate_candidate_cv(
+            messages=messages,
+            target_roles=["Backend Developer"],
+            candidate_name="Avery",
+        )
+
+        self.assertEqual(
+            result["skills"],
+            [
+                {"name": "Django", "evidence": "Technical skill: Django"},
+                {
+                    "name": "Communication",
+                    "evidence": "Transferable or soft skill: Communication",
+                },
+            ],
+        )
+        self.assertEqual(
+            result["experience"][0]["evidence"],
+            experience_evidence,
+        )
+        self.assertEqual(result["experience"][0]["date_range"], "2021 to 2022")
+
+    def test_cv_education_evidence_uses_the_matching_user_record(self):
+        education_evidence = (
+            "Education 1: BSc in Computer Science at Example University "
+            "(2020 – 2024)"
+        )
+        draft = {
+            "headline": "Computer Science graduate",
+            "headline_evidence": [education_evidence],
+            "summary": "BSc Computer Science",
+            "summary_evidence": [education_evidence],
+            "skills": [],
+            "experience": [],
+            "education": [
+                {
+                    "institution": "Example University",
+                    "qualification": "BSc",
+                    "field_of_study": "Computer Science",
+                    "date_range": "2020 to 2024",
+                    "evidence": (
+                        "BSc Computer Science at Example University "
+                        "from 2020 to 2024"
+                    ),
+                }
+            ],
+            "projects": [],
+            "certifications": [],
+        }
+
+        result = self._provider(draft).generate_candidate_cv(
+            messages=[{"role": "user", "content": education_evidence}],
+            target_roles=["Graduate Software Engineer"],
+            candidate_name="Avery",
+        )
+
+        self.assertEqual(result["education"][0]["evidence"], education_evidence)
+        self.assertEqual(result["education"][0]["date_range"], "2020 to 2024")
+
+    def test_cv_project_and_certification_evidence_uses_matching_user_records(self):
+        project_evidence = (
+            "Project 1: Career Intelligence Dashboard | Role: Developer | "
+            "Description: Built with React."
+        )
+        certification_evidence = (
+            "Certification: AWS Certified Developer — Example Academy"
+        )
+        draft = {
+            "headline": "Software Developer",
+            "headline_evidence": [project_evidence],
+            "summary": "Software Developer",
+            "summary_evidence": [project_evidence],
+            "skills": [],
+            "experience": [],
+            "education": [],
+            "projects": [
+                {
+                    "name": "Career Intelligence Dashboard",
+                    "role": "Developer",
+                    "description": "Built a dashboard with React.",
+                    "evidence": (
+                        "Developer built the Career Intelligence Dashboard "
+                        "using React."
+                    ),
+                    "bullets": [],
+                }
+            ],
+            "certifications": [
+                {
+                    "name": "AWS Certified Developer",
+                    "issuer": "Example Academy",
+                    "evidence": (
+                        "AWS Certified Developer from Example Academy"
+                    ),
+                }
+            ],
+        }
+        messages = [
+            {"role": "user", "content": project_evidence},
+            {"role": "user", "content": certification_evidence},
+        ]
+
+        result = self._provider(draft).generate_candidate_cv(
+            messages=messages,
+            target_roles=["Software Developer"],
+            candidate_name="Avery",
+        )
+
+        self.assertEqual(result["projects"][0]["evidence"], project_evidence)
+        self.assertEqual(
+            result["certifications"][0]["evidence"],
+            certification_evidence,
+        )
+
+    def test_unsupported_optional_projects_do_not_block_a_grounded_cv(self):
+        experience_evidence = (
+            "Experience 1: Software Engineer at Example Co | "
+            "Responsibilities: Built APIs."
+        )
+        draft = {
+            "headline": "Software Engineer",
+            "headline_evidence": [experience_evidence],
+            "summary": "Software Engineer",
+            "summary_evidence": [experience_evidence],
+            "skills": [],
+            "experience": [
+                {
+                    "title": "Software Engineer",
+                    "company": "Example Co",
+                    "date_range": "",
+                    "evidence": "Software Engineer at Example Co",
+                    "bullets": [],
+                }
+            ],
+            "education": [],
+            "projects": [
+                {
+                    "name": "Invented Project",
+                    "role": "Founder",
+                    "description": "A model-generated project.",
+                    "evidence": "Invented Project built as Founder.",
+                    "bullets": [],
+                }
+            ],
+            "certifications": [
+                {
+                    "name": "Invented Certification",
+                    "issuer": "Invented Issuer",
+                    "evidence": "Invented Certification from Invented Issuer",
+                }
+            ],
+        }
+
+        with self.assertLogs(
+            "apps.intelligence.ai.providers.structured",
+            level="WARNING",
+        ) as logs:
+            result = self._provider(draft).generate_candidate_cv(
+                messages=[{"role": "user", "content": experience_evidence}],
+                target_roles=["Software Engineer"],
+                candidate_name="Avery",
+            )
+
+        self.assertEqual(len(result["experience"]), 1)
+        self.assertEqual(result["projects"], [])
+        self.assertEqual(result["certifications"], [])
+        self.assertEqual(len(logs.records), 2)
+
+    def test_ollama_uses_strict_schema_for_onboarding_responses(self):
+        interview_schema = OllamaIntelligenceProvider._response_format(
+            {"onboarding_interview": True}
+        )
+        cv_schema = OllamaIntelligenceProvider._response_format({"candidate_cv": True})
+
+        self.assertEqual(
+            interview_schema["required"],
+            ["reply", "ready_for_cv"],
+        )
+        self.assertIn("experience", cv_schema["properties"])
+        self.assertFalse(cv_schema["additionalProperties"])

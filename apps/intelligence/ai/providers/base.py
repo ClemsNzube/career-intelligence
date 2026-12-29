@@ -47,3 +47,24 @@ class JobEvaluationProvider(ABC):
         raise AIProviderError(
             "This AI provider does not support application document generation."
         )
+
+    def conduct_onboarding_interview(
+        self,
+        *,
+        messages: list[dict[str, str]],
+        target_roles: list[str],
+    ) -> dict[str, Any]:
+        raise AIProviderError(
+            "This AI provider does not support career onboarding interviews."
+        )
+
+    def generate_candidate_cv(
+        self,
+        *,
+        messages: list[dict[str, str]],
+        target_roles: list[str],
+        candidate_name: str,
+    ) -> dict[str, Any]:
+        raise AIProviderError(
+            "This AI provider does not support candidate CV generation."
+        )
